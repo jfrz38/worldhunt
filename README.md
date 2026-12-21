@@ -38,8 +38,9 @@ Just type a country and press `Enter`. Canonical English names and documented al
 | Input | Action |
 | --- | --- |
 | Type a country + `Enter` | Make a guess |
-| `Tab` | Highlight the next matching country |
-| `Enter` with a suggestion highlighted | Fill in that country name; press `Enter` again to make the guess |
+| `Tab` | Highlight the next matching country or command |
+| `Enter` with a suggestion highlighted | Fill in the suggestion; press `Enter` again to submit it |
+| `/` | Show available commands; use `Tab` and `Enter` to complete one |
 | `/hint` + Enter | Reveal one target-name letter without an attempt |
 | `/surrender` + Enter | Reveal the target and end the current game |
 | `+`, arrows | Zoom in and pan the map |
