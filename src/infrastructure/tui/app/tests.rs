@@ -45,6 +45,10 @@ impl CountryCatalog for Catalog {
         _: usize,
     ) -> Vec<crate::domain::ports::CountrySuggestion> {
         match input.as_str() {
+            "/" | "/h" => vec![crate::domain::ports::CountrySuggestion {
+                country: CountryId::new(0),
+                completion: "France".to_owned(),
+            }],
             "Sp" => vec![crate::domain::ports::CountrySuggestion {
                 country: CountryId::new(1),
                 completion: "Spain".to_owned(),
@@ -283,13 +287,7 @@ fn suggestions_hide_countries_already_guessed() {
         );
     }
 
-    assert_eq!(
-        app.suggestions()
-            .into_iter()
-            .map(|suggestion| suggestion.completion)
-            .collect::<Vec<_>>(),
-        ["Monaco"]
-    );
+    assert_eq!(app.suggestions(), ["Monaco"]);
 }
 
 #[test]
@@ -337,10 +335,73 @@ fn selected_suggestion_remains_visible_when_the_list_is_truncated() {
     assert_eq!(
         suggestions
             .iter()
-            .map(|(_, suggestion)| suggestion.completion.as_str())
+            .map(|(_, suggestion)| suggestion.as_str())
             .collect::<Vec<_>>(),
         ["Mongolia"]
     );
+}
+
+#[test]
+fn slash_shows_commands_instead_of_country_suggestions() {
+    let mut selector = Selector(CountryId::new(0));
+    let mut app = app(&mut selector);
+    let mut map = Map::load().expect("embedded map is valid");
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("test terminal starts");
+
+    app.handle(
+        EventAction::Input(input::InputAction::Insert('/')),
+        &mut map,
+    );
+    terminal
+        .draw(|frame| app.render(frame, &map))
+        .expect("frame renders");
+
+    assert_eq!(app.suggestions(), ["/hint", "/surrender"]);
+    assert!(terminal_row(&terminal, 25).contains("/ | Tab: /hint | /surrender"));
+    assert!(!terminal_row(&terminal, 25).contains("France"));
+}
+
+#[test]
+fn command_suggestions_match_the_typed_prefix_only() {
+    let mut selector = Selector(CountryId::new(0));
+    let mut app = app(&mut selector);
+    let mut map = Map::load().expect("embedded map is valid");
+
+    for (query, expected) in [
+        ("/h", vec!["/hint"]),
+        ("/S", vec!["/surrender"]),
+        ("/unknown", vec![]),
+    ] {
+        app.input.clear();
+        for character in query.chars() {
+            app.handle(
+                EventAction::Input(input::InputAction::Insert(character)),
+                &mut map,
+            );
+        }
+        assert_eq!(app.suggestions(), expected);
+    }
+}
+
+#[test]
+fn tab_cycles_commands_and_enter_completes_then_submits_the_selected_one() {
+    let mut selector = Selector(CountryId::new(1));
+    let mut app = app(&mut selector);
+    let mut map = Map::load().expect("embedded map is valid");
+
+    app.handle(
+        EventAction::Input(input::InputAction::Insert('/')),
+        &mut map,
+    );
+    app.handle(EventAction::Input(input::InputAction::Complete), &mut map);
+    app.handle(EventAction::Input(input::InputAction::Complete), &mut map);
+    app.handle(EventAction::Input(input::InputAction::Submit), &mut map);
+
+    assert_eq!(app.input, "/surrender");
+    assert!(!app.surrendered);
+    app.handle(EventAction::Input(input::InputAction::Submit), &mut map);
+    assert!(app.surrendered);
+    assert!(app.game.guesses().is_empty());
 }
 
 #[test]
@@ -397,6 +458,26 @@ fn status_uses_two_content_rows_when_its_message_wraps() {
         ),
         4
     );
+}
+
+#[test]
+fn status_shows_how_to_discover_commands_at_the_minimum_size() {
+    let mut selector = Selector(CountryId::new(0));
+    let app = app(&mut selector);
+    let map = Map::load().expect("embedded map is valid");
+    let mut terminal = Terminal::new(TestBackend::new(48, 20)).expect("test terminal starts");
+
+    terminal
+        .draw(|frame| app.render(frame, &map))
+        .expect("frame renders");
+
+    let status = format!(
+        "{}{}",
+        terminal_row(&terminal, 17),
+        terminal_row(&terminal, 18)
+    );
+    assert!(status.contains("Type / for commands"));
+    assert!(status.contains("Esc: quit"));
 }
 
 #[test]

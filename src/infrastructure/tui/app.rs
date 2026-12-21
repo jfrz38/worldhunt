@@ -26,6 +26,7 @@ use super::{
 const MINIMUM_WIDTH: u16 = 48;
 const MINIMUM_HEIGHT: u16 = 20;
 const SUGGESTION_LIMIT: usize = 5;
+const COMMANDS: [&str; 2] = ["/hint", "/surrender"];
 const APPLICATION_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
 pub(super) struct TuiApp<'a, Catalog, ProximityPort, Selector> {
@@ -175,7 +176,7 @@ where
                 .take()
                 .and_then(|index| self.suggestions().into_iter().nth(index))
             {
-                self.input = suggestion.completion;
+                self.input = suggestion;
                 self.message = None;
             } else {
                 self.submit(map);
@@ -314,10 +315,7 @@ where
                     }
                     let style = (self.selected_suggestion == Some(*index))
                         .then(|| Style::default().add_modifier(Modifier::REVERSED));
-                    spans.push(Span::styled(
-                        suggestion.completion.clone(),
-                        style.unwrap_or_default(),
-                    ));
+                    spans.push(Span::styled(suggestion.clone(), style.unwrap_or_default()));
                 }
                 Line::from(spans)
             }
@@ -359,7 +357,7 @@ where
                 if self.selected_suggestion.is_some() {
                     "Enter: complete selection   Tab: next option   Esc: quit".to_owned()
                 } else {
-                    "Enter: submit   Arrows: pan   +/-: zoom when empty   Esc: quit".to_owned()
+                    "Enter: submit   Type / for commands   Arrows: pan   +/-: zoom when empty   Esc: quit".to_owned()
                 }
             })
     }
@@ -377,19 +375,27 @@ where
         guesses
     }
 
-    fn suggestions(&self) -> Vec<crate::domain::ports::CountrySuggestion> {
+    fn suggestions(&self) -> Vec<String> {
+        let query = self.input.trim_start();
+        if query.starts_with('/') {
+            let query = query.to_ascii_lowercase();
+            return COMMANDS
+                .iter()
+                .filter(|command| command.starts_with(&query))
+                .map(|command| (*command).to_owned())
+                .collect();
+        }
+
         self.catalog
             .suggestions(&GuessInput::new(&self.input), self.catalog.playable().len())
             .into_iter()
             .filter(|suggestion| !self.game.has_guessed(suggestion.country))
             .take(SUGGESTION_LIMIT)
+            .map(|suggestion| suggestion.completion)
             .collect()
     }
 
-    fn visible_suggestions(
-        &self,
-        width: u16,
-    ) -> Vec<(usize, crate::domain::ports::CountrySuggestion)> {
+    fn visible_suggestions(&self, width: u16) -> Vec<(usize, String)> {
         let mut text_width = 0;
         let mut visible = Vec::new();
         let suggestions = self.suggestions();
@@ -409,12 +415,10 @@ where
             };
             let suggestion = &suggestions[index];
             let separator_width = if visible.is_empty() { 0 } else { 3 };
-            if text_width + separator_width + display_width(&suggestion.completion)
-                > usize::from(width)
-            {
+            if text_width + separator_width + display_width(suggestion) > usize::from(width) {
                 break;
             }
-            text_width += separator_width + display_width(&suggestion.completion);
+            text_width += separator_width + display_width(suggestion);
             visible.push((index, suggestion.clone()));
         }
         visible
@@ -465,10 +469,10 @@ fn status_height(message: &str, width: u16) -> u16 {
     2 + u16::try_from(line_count.min(2)).expect("status has at most two visible lines")
 }
 
-fn suggestions_width(suggestions: &[crate::domain::ports::CountrySuggestion]) -> usize {
+fn suggestions_width(suggestions: &[String]) -> usize {
     suggestions
         .iter()
-        .map(|suggestion| display_width(&suggestion.completion))
+        .map(|suggestion| display_width(suggestion))
         .sum::<usize>()
         + suggestions.len().saturating_sub(1) * 3
 }
