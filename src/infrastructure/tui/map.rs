@@ -1,6 +1,7 @@
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 
 use crate::domain::{CountryId, Guess};
+use crate::infrastructure::language::Language;
 
 use super::{
     layout,
@@ -128,6 +129,7 @@ impl Map {
         self.render_with_guesses(area, buffer, &[], theme);
     }
 
+    #[cfg(test)]
     pub(super) fn render_with_guesses(
         &self,
         area: Rect,
@@ -135,13 +137,31 @@ impl Map {
         guesses: &[Guess],
         theme: Theme,
     ) {
-        let state = MapState::from_guesses(guesses, self.countries.country_count(), theme);
-        self.render_with_state(area, buffer, &state, theme);
+        self.render_localized(area, buffer, guesses, theme, Language::En);
     }
 
-    fn render_with_state(&self, area: Rect, buffer: &mut Buffer, state: &MapState, theme: Theme) {
+    pub(super) fn render_localized(
+        &self,
+        area: Rect,
+        buffer: &mut Buffer,
+        guesses: &[Guess],
+        theme: Theme,
+        language: Language,
+    ) {
+        let state = MapState::from_guesses(guesses, self.countries.country_count(), theme);
+        self.render_with_state(area, buffer, &state, theme, language);
+    }
+
+    fn render_with_state(
+        &self,
+        area: Rect,
+        buffer: &mut Buffer,
+        state: &MapState,
+        theme: Theme,
+        language: Language,
+    ) {
         let Some(map_area) = layout::map_area(area) else {
-            render_resize_message(area, buffer);
+            render_resize_message(area, buffer, language);
             return;
         };
         let columns = usize::from(map_area.width);
@@ -195,7 +215,7 @@ impl Map {
             map_area,
             buffer,
         );
-        render_status(area, buffer, self.zoom);
+        render_status(area, buffer, self.zoom, language);
     }
 
     fn active_tiles(&self) -> Vec<(&Tile, u32, u32, u32)> {
@@ -775,8 +795,8 @@ fn dominant_country(countries: &[u16], dot_width: usize, row: usize, column: usi
     selected
 }
 
-fn render_status(area: Rect, buffer: &mut Buffer, zoom: f64) {
-    let status = status_line(zoom);
+fn render_status(area: Rect, buffer: &mut Buffer, zoom: f64, language: Language) {
+    let status = status_line(zoom, language);
     for (index, character) in status.chars().take(usize::from(area.width)).enumerate() {
         buffer[(area.x + index as u16, area.y + area.height - 1)]
             .set_symbol(&character.to_string())
@@ -788,8 +808,11 @@ fn render_status(area: Rect, buffer: &mut Buffer, zoom: f64) {
     }
 }
 
-fn render_resize_message(area: Rect, buffer: &mut Buffer) {
-    let message = "Resize terminal: minimum 20 columns x 8 rows";
+fn render_resize_message(area: Rect, buffer: &mut Buffer, language: Language) {
+    let message = language.text(
+        "Resize terminal: minimum 20 columns x 8 rows",
+        "Amplía la terminal: mínimo 20 columnas x 8 filas",
+    );
     for (index, character) in message.chars().take(usize::from(area.width)).enumerate() {
         buffer[(area.x + index as u16, area.y + area.height / 2)]
             .set_symbol(&character.to_string())
@@ -797,8 +820,11 @@ fn render_resize_message(area: Rect, buffer: &mut Buffer) {
     }
 }
 
-fn status_line(zoom: f64) -> String {
-    format!("  {OSM_ATTRIBUTION}  |  Zoom {zoom:.2}  +/- zoom  Arrows pan  Esc quit")
+fn status_line(zoom: f64, language: Language) -> String {
+    format!(
+        "  {OSM_ATTRIBUTION}  |  Zoom {zoom:.2}  +/- zoom  {}",
+        language.text("Arrows pan  Esc quit", "Flechas: mover  Esc: salir")
+    )
 }
 
 fn braille(mask: u8) -> String {

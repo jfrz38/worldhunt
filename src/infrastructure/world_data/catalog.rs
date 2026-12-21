@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+};
 
 use serde::Deserialize;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -7,6 +10,7 @@ use crate::domain::{
     CountryId, GuessInput,
     ports::{CountryCatalog, CountrySuggestion},
 };
+use crate::infrastructure::language::Language;
 
 const EXPECTED_COUNTRY_COUNT: usize = 196;
 
@@ -17,13 +21,27 @@ struct CatalogFile {
 
 #[derive(Deserialize)]
 struct CatalogCountry {
+    iso3: String,
     name: String,
     #[serde(default)]
     aliases: Vec<String>,
 }
 
+#[derive(Deserialize)]
+struct SpanishCatalogFile {
+    names: HashMap<String, String>,
+    #[serde(default)]
+    aliases: HashMap<String, Vec<String>>,
+}
+
 pub(super) struct RuntimeCountryCatalog {
     playable: Vec<CountryId>,
+    english: NamesIndex,
+    spanish: NamesIndex,
+    language: Cell<Language>,
+}
+
+struct NamesIndex {
     canonical_names: Vec<String>,
     names: HashMap<String, CountryId>,
     search_names: Vec<(String, String, CountryId, bool)>,
@@ -33,39 +51,81 @@ impl RuntimeCountryCatalog {
     pub(super) fn load(country_count: u16) -> Result<Self, String> {
         let catalog: CatalogFile = toml::from_str(include_str!("../../../data/countries.toml"))
             .map_err(|error| format!("embedded country catalog is invalid: {error}"))?;
+        let spanish: SpanishCatalogFile =
+            toml::from_str(include_str!("../../../data/countries.es.toml"))
+                .map_err(|error| format!("embedded Spanish country catalog is invalid: {error}"))?;
         if catalog.countries.len() != EXPECTED_COUNTRY_COUNT
             || catalog.countries.len() != usize::from(country_count)
         {
             return Err("embedded country catalog does not match world data".to_owned());
         }
 
-        let mut canonical_names = Vec::with_capacity(catalog.countries.len());
-        let mut names = HashMap::new();
-        let mut search_names = Vec::new();
+        let mut english = NamesIndex::new();
+        let mut spanish_index = NamesIndex::new();
+        let mut spanish_names = spanish.names;
+        let mut spanish_aliases = spanish.aliases;
         for (index, country) in catalog.countries.into_iter().enumerate() {
             let id = CountryId::new(index as u16);
-            canonical_names.push(country.name.clone());
-            for (canonical, name) in std::iter::once((true, country.name))
-                .chain(country.aliases.into_iter().map(|name| (false, name)))
-            {
-                let normalized = normalize_name(&name);
-                if normalized.is_empty() {
-                    return Err("embedded country catalog has ambiguous names".to_owned());
-                }
-                search_names.push((normalized.clone(), name, id, canonical));
-                if let Some(previous) = names.insert(normalized, id)
-                    && previous != id
-                {
-                    return Err("embedded country catalog has ambiguous names".to_owned());
-                }
-            }
+            let localized = spanish_names
+                .remove(&country.iso3)
+                .ok_or_else(|| format!("missing Spanish country name for {}", country.iso3))?;
+            english.add(id, country.name, country.aliases)?;
+            spanish_index.add(
+                id,
+                localized,
+                spanish_aliases.remove(&country.iso3).unwrap_or_default(),
+            )?;
+        }
+        if !spanish_names.is_empty() || !spanish_aliases.is_empty() {
+            return Err("Spanish country catalog contains unknown ISO3 codes".to_owned());
         }
         Ok(Self {
             playable: (0..country_count).map(CountryId::new).collect(),
-            canonical_names,
-            names,
-            search_names,
+            english,
+            spanish: spanish_index,
+            language: Cell::new(Language::En),
         })
+    }
+
+    pub(super) fn set_language(&self, language: Language) {
+        self.language.set(language);
+    }
+
+    fn active(&self) -> &NamesIndex {
+        match self.language.get() {
+            Language::En => &self.english,
+            Language::Es => &self.spanish,
+        }
+    }
+}
+
+impl NamesIndex {
+    fn new() -> Self {
+        Self {
+            canonical_names: Vec::new(),
+            names: HashMap::new(),
+            search_names: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, id: CountryId, name: String, aliases: Vec<String>) -> Result<(), String> {
+        self.canonical_names.push(name.clone());
+        for (canonical, value) in
+            std::iter::once((true, name)).chain(aliases.into_iter().map(|value| (false, value)))
+        {
+            let normalized = normalize_name(&value);
+            if normalized.is_empty() {
+                return Err("embedded country catalog has empty names".to_owned());
+            }
+            self.search_names
+                .push((normalized.clone(), value, id, canonical));
+            if let Some(previous) = self.names.insert(normalized, id)
+                && previous != id
+            {
+                return Err("embedded country catalog has ambiguous names".to_owned());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -75,7 +135,8 @@ impl CountryCatalog for RuntimeCountryCatalog {
     }
 
     fn name(&self, country: CountryId) -> Option<&str> {
-        self.canonical_names
+        self.active()
+            .canonical_names
             .get(usize::from(country.value()))
             .map(String::as_str)
     }
@@ -87,6 +148,7 @@ impl CountryCatalog for RuntimeCountryCatalog {
         }
 
         let mut matches = self
+            .active()
             .search_names
             .iter()
             .filter_map(|(name, _, country, canonical)| {
@@ -113,10 +175,11 @@ impl CountryCatalog for RuntimeCountryCatalog {
 
     fn suggestions(&self, input: &GuessInput, limit: usize) -> Vec<CountrySuggestion> {
         let query = normalize_name(input.as_str());
-        self.search(input, self.search_names.len())
+        self.search(input, self.active().search_names.len())
             .into_iter()
             .filter_map(|country| {
-                self.search_names
+                self.active()
+                    .search_names
                     .iter()
                     .filter(|(normalized, _, matched_country, _)| {
                         *matched_country == country
@@ -141,7 +204,10 @@ impl CountryCatalog for RuntimeCountryCatalog {
     }
 
     fn resolve(&self, input: &GuessInput) -> Option<CountryId> {
-        self.names.get(&normalize_name(input.as_str())).copied()
+        self.active()
+            .names
+            .get(&normalize_name(input.as_str()))
+            .copied()
     }
 }
 

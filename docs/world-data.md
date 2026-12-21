@@ -15,6 +15,8 @@ The exact source URL, retrieval date, publisher, license, and SHA-256 checksum a
 
 `data/countries.toml` defines the stable set of 196 playable countries, canonical English names, aliases, and source-geometry mappings. Dataset records outside that catalog are non-playable unless an explicit mapping includes them. Catalog order defines the stable country identifier used by generated assets.
 
+`data/countries.es.toml` supplies Spanish display names and aliases keyed by ISO3. At runtime, all 196 mappings and per-language name collisions are validated. Switching languages changes only name lookup and presentation; the catalog order and generated geographic assets stay unchanged. Spanish names are adapted from Unicode CLDR; see [third-party notices](../THIRD_PARTY_NOTICES.md).
+
 ## Generation Pipeline
 
 ```text
