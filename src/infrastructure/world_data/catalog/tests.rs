@@ -1,5 +1,6 @@
 use super::{RuntimeCountryCatalog, normalize_name};
 use crate::domain::{GuessInput, ports::CountryCatalog};
+use crate::infrastructure::language::Language;
 
 #[test]
 fn normalizes_diacritics_whitespace_and_punctuation() {
@@ -78,4 +79,43 @@ fn searches_any_country_name_word_and_prioritizes_the_first_word() {
         .map(|suggestion| suggestion.completion.as_str())
         .collect::<Vec<_>>();
     assert_eq!(first_word_names.first(), Some(&"Republic of Korea"));
+}
+
+#[test]
+fn spanish_catalog_covers_every_country_and_changes_resolution_and_suggestions() {
+    let catalog = RuntimeCountryCatalog::load(196).expect("all 196 Spanish names are valid");
+    let germany = catalog.resolve(&GuessInput::new("Germany")).unwrap();
+    catalog.set_language(Language::Es);
+
+    assert_eq!(catalog.name(germany), Some("Alemania"));
+    assert_eq!(catalog.resolve(&GuessInput::new("Alemania")), Some(germany));
+    assert_eq!(catalog.resolve(&GuessInput::new("Germany")), None);
+    assert_eq!(
+        catalog.resolve(&GuessInput::new("Espana")),
+        catalog.resolve(&GuessInput::new("España"))
+    );
+    assert!(
+        catalog
+            .suggestions(&GuessInput::new("Al"), 5)
+            .iter()
+            .any(|suggestion| suggestion.completion == "Alemania")
+    );
+    assert_eq!(
+        catalog
+            .suggestions(&GuessInput::new("Al"), 5)
+            .iter()
+            .filter(|suggestion| suggestion.country == germany)
+            .count(),
+        1
+    );
+    assert!(
+        catalog
+            .playable()
+            .iter()
+            .all(|id| catalog.name(*id).is_some())
+    );
+
+    catalog.set_language(Language::En);
+    assert_eq!(catalog.name(germany), Some("Germany"));
+    assert_eq!(catalog.resolve(&GuessInput::new("Alemania")), None);
 }

@@ -13,12 +13,13 @@ use crate::{
     application::{StartGame, SubmitGuess, SubmitGuessOutcome},
     domain::{
         CountryId, Game, GameStatus, Guess, GuessClue, GuessInput,
-        ports::{CountryCatalog, CountryProximity, TargetSelector},
+        ports::{CountryProximity, TargetSelector},
     },
+    infrastructure::language::Language,
 };
 
 use super::{
-    EventAction,
+    EventAction, LocalizedCatalog,
     input::{self, InputAction},
     map::Map,
 };
@@ -26,7 +27,23 @@ use super::{
 const MINIMUM_WIDTH: u16 = 48;
 const MINIMUM_HEIGHT: u16 = 20;
 const SUGGESTION_LIMIT: usize = 5;
+const COMMANDS: [&str; 3] = ["/hint", "/language", "/surrender"];
 const APPLICATION_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+
+#[derive(Clone, Copy)]
+enum MessageState {
+    Hint,
+    Surrendered,
+    Won,
+    EmptyInput,
+    UnknownCountry,
+    DuplicateGuess,
+    GameCompleted,
+    ProximityUnavailable,
+    StartFailed,
+    InvalidLanguage,
+    LanguageChanged,
+}
 
 pub(super) struct TuiApp<'a, Catalog, ProximityPort, Selector> {
     catalog: &'a Catalog,
@@ -35,15 +52,17 @@ pub(super) struct TuiApp<'a, Catalog, ProximityPort, Selector> {
     game: Game,
     input: String,
     message: Option<String>,
+    message_state: Option<MessageState>,
     selected_suggestion: Option<usize>,
     hint_count: usize,
     surrendered: bool,
     should_quit: bool,
+    language: Language,
 }
 
 impl<'a, Catalog, ProximityPort, Selector> TuiApp<'a, Catalog, ProximityPort, Selector>
 where
-    Catalog: CountryCatalog,
+    Catalog: LocalizedCatalog,
     ProximityPort: CountryProximity,
     Selector: TargetSelector,
 {
@@ -52,6 +71,16 @@ where
         proximity: &'a ProximityPort,
         selector: &'a mut Selector,
     ) -> io::Result<Self> {
+        Self::new_with_language(catalog, proximity, selector, Language::En)
+    }
+
+    pub(super) fn new_with_language(
+        catalog: &'a Catalog,
+        proximity: &'a ProximityPort,
+        selector: &'a mut Selector,
+        language: Language,
+    ) -> io::Result<Self> {
+        catalog.set_language(language);
         let game = StartGame::new(catalog, selector)
             .dispatch()
             .map_err(|error| io::Error::other(format!("cannot start game: {error:?}")))?;
@@ -62,10 +91,12 @@ where
             game,
             input: String::new(),
             message: None,
+            message_state: None,
             selected_suggestion: None,
             hint_count: 0,
             surrendered: false,
             should_quit: false,
+            language,
         })
     }
 
@@ -98,13 +129,101 @@ where
         }
     }
 
+    fn set_message(&mut self, state: MessageState) {
+        self.message_state = Some(state);
+        self.message = Some(self.message_text(state));
+    }
+
+    fn message_text(&self, state: MessageState) -> String {
+        let text = |en, es| self.language.text(en, es);
+        match state {
+            MessageState::Hint => format!("{}: {}", text("Hint", "Pista"), self.hint_text()),
+            MessageState::Surrendered => format!(
+                "{} {}. {}",
+                text(
+                    "Surrendered. The target was",
+                    "Te rendiste. El objetivo era"
+                ),
+                self.country_name(self.game.target()),
+                text(
+                    "Press N for a new game or Esc to quit.",
+                    "Pulsa N para otra partida o Esc para salir."
+                )
+            ),
+            MessageState::Won => format!(
+                "{} {} {} {}. {}",
+                text("You found", "Encontraste"),
+                self.country_name(self.game.target()),
+                text("in", "en"),
+                if self.language == Language::Es {
+                    format!("{} intentos", self.game.guesses().len())
+                } else {
+                    format!("{} attempts", self.game.guesses().len())
+                },
+                text(
+                    "Press N for a new game or Esc to quit.",
+                    "Pulsa N para otra partida o Esc para salir."
+                )
+            ),
+            MessageState::EmptyInput => {
+                text("Enter a country name.", "Escribe un país.").to_owned()
+            }
+            MessageState::UnknownCountry => text(
+                "Unknown country. Try a canonical name or known alias.",
+                "País desconocido. Prueba otro nombre o alias.",
+            )
+            .to_owned(),
+            MessageState::DuplicateGuess => text(
+                "That country has already been guessed.",
+                "Ya has probado ese país.",
+            )
+            .to_owned(),
+            MessageState::GameCompleted => text(
+                "Press N for a new game or Esc to quit.",
+                "Pulsa N para otra partida o Esc para salir.",
+            )
+            .to_owned(),
+            MessageState::ProximityUnavailable => text(
+                "Distance data is unavailable for that country.",
+                "No hay datos de distancia para ese país.",
+            )
+            .to_owned(),
+            MessageState::StartFailed => text(
+                "Cannot start a new game.",
+                "No se puede iniciar otra partida.",
+            )
+            .to_owned(),
+            MessageState::InvalidLanguage => text(
+                "Choose a language: /language en or /language es.",
+                "Elige un idioma: /language en o /language es.",
+            )
+            .to_owned(),
+            MessageState::LanguageChanged => format!(
+                "{}: {}",
+                text("Language", "Idioma"),
+                text("English", "Español")
+            ),
+        }
+    }
+
+    fn switch_language(&mut self, language: Language) {
+        self.language = language;
+        self.catalog.set_language(language);
+        self.input.clear();
+        self.selected_suggestion = None;
+        self.set_message(MessageState::LanguageChanged);
+    }
+
     pub(super) fn render(&self, frame: &mut Frame, map: &Map) {
         let area = frame.area();
         if area.width < MINIMUM_WIDTH || area.height < MINIMUM_HEIGHT {
             frame.render_widget(
-                Paragraph::new("Resize terminal to at least 48 x 20 to play WorldHunt.")
-                    .block(Block::default().borders(Borders::ALL).title(" WorldHunt "))
-                    .wrap(Wrap { trim: true }),
+                Paragraph::new(self.language.text(
+                    "Resize terminal to at least 48 x 20 to play WorldHunt.",
+                    "Amplía la terminal a 48 x 20 como mínimo para jugar.",
+                ))
+                .block(Block::default().borders(Borders::ALL).title(" WorldHunt "))
+                .wrap(Wrap { trim: true }),
                 area,
             );
             return;
@@ -125,9 +244,11 @@ where
                 .constraints([Constraint::Percentage(75), Constraint::Percentage(25)])
                 .split(sections[0])
         } else {
+            // At the minimum supported height, keep enough space for the map.
+            let history_height = if area.height == MINIMUM_HEIGHT { 4 } else { 6 };
             Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Min(8), Constraint::Length(6)])
+                .constraints([Constraint::Min(8), Constraint::Length(history_height)])
                 .split(sections[0])
         };
 
@@ -140,11 +261,12 @@ where
             content[0],
         );
         let guesses = self.rendered_guesses_for_map();
-        map.render_with_guesses(
+        map.render_localized(
             map_area,
             frame.buffer_mut(),
             &guesses,
             super::theme::Theme::from_environment(),
+            self.language,
         );
         self.render_history(frame, content[1]);
         self.render_input(frame, sections[1]);
@@ -152,11 +274,17 @@ where
     }
 
     fn handle_input(&mut self, action: InputAction, map: &mut Map) {
-        if matches!(action, InputAction::Insert('n' | 'N')) && self.game_is_finished() {
+        if matches!(action, InputAction::Insert('n' | 'N'))
+            && self.game_is_finished()
+            && self.input.is_empty()
+        {
             self.start_new_game();
             return;
         }
-        if self.game_is_finished() {
+        if self.game_is_finished()
+            && !self.input.starts_with('/')
+            && !matches!(action, InputAction::Insert('/'))
+        {
             return;
         }
         if action == InputAction::Complete {
@@ -168,6 +296,7 @@ where
                         .unwrap_or(0),
                 );
                 self.message = None;
+                self.message_state = None;
             }
         } else if action == InputAction::Submit {
             if let Some(suggestion) = self
@@ -175,42 +304,62 @@ where
                 .take()
                 .and_then(|index| self.suggestions().into_iter().nth(index))
             {
-                self.input = suggestion.completion;
+                self.input = suggestion;
                 self.message = None;
+                self.message_state = None;
             } else {
                 self.submit(map);
             }
         } else if input::apply(&mut self.input, action) {
             self.selected_suggestion = None;
             self.message = None;
+            self.message_state = None;
         } else {
             self.submit(map);
         }
     }
 
     fn submit(&mut self, map: &mut Map) {
-        match self.input.trim().to_ascii_lowercase().as_str() {
+        let command = self.input.trim().to_ascii_lowercase();
+        let parts = command.split_whitespace().collect::<Vec<_>>();
+        if parts.first() == Some(&"/language") {
+            match parts.as_slice() {
+                ["/language"] => self.switch_language(self.language.next()),
+                ["/language", code] => {
+                    if let Some(language) = Language::parse(code) {
+                        self.switch_language(language);
+                    } else {
+                        self.set_message(MessageState::InvalidLanguage);
+                    }
+                }
+                _ => self.set_message(MessageState::InvalidLanguage),
+            }
+            return;
+        }
+        if self.game_is_finished() {
+            self.input.clear();
+            self.set_message(MessageState::GameCompleted);
+            return;
+        }
+        match command.as_str() {
             "/surrender" => {
                 self.surrendered = true;
                 self.input.clear();
                 map.center_on(self.game.target());
-                self.message = Some(format!(
-                    "Surrendered. The target was {}. Press N for a new game or Esc to quit.",
-                    self.country_name(self.game.target())
-                ));
+                self.set_message(MessageState::Surrendered);
                 return;
             }
             "/hint" => {
                 self.hint_count += 1;
                 self.input.clear();
-                self.message = Some(format!("Hint: {}", self.hint_text()));
+                self.set_message(MessageState::Hint);
                 return;
             }
             _ => {}
         }
         let outcome = SubmitGuess::new(self.catalog, self.proximity)
             .dispatch(&mut self.game, GuessInput::new(&self.input));
-        self.message = match outcome {
+        let state = match outcome {
             SubmitGuessOutcome::Accepted(guess) => {
                 self.input.clear();
                 map.center_on(guess.country());
@@ -219,26 +368,16 @@ where
             SubmitGuessOutcome::Won(guess) => {
                 self.input.clear();
                 map.center_on(guess.country());
-                Some(format!(
-                    "You found {} in {} attempts. Press N for a new game or Esc to quit.",
-                    self.country_name(self.game.target()),
-                    self.game.guesses().len()
-                ))
+                Some(MessageState::Won)
             }
-            SubmitGuessOutcome::EmptyInput => Some("Enter a country name.".to_owned()),
-            SubmitGuessOutcome::UnknownCountry => {
-                Some("Unknown country. Try a canonical name or known alias.".to_owned())
-            }
-            SubmitGuessOutcome::DuplicateGuess => {
-                Some("That country has already been guessed.".to_owned())
-            }
-            SubmitGuessOutcome::GameCompleted => {
-                Some("Press N for a new game or Esc to quit.".to_owned())
-            }
-            SubmitGuessOutcome::ProximityUnavailable => {
-                Some("Distance data is unavailable for that country.".to_owned())
-            }
+            SubmitGuessOutcome::EmptyInput => Some(MessageState::EmptyInput),
+            SubmitGuessOutcome::UnknownCountry => Some(MessageState::UnknownCountry),
+            SubmitGuessOutcome::DuplicateGuess => Some(MessageState::DuplicateGuess),
+            SubmitGuessOutcome::GameCompleted => Some(MessageState::GameCompleted),
+            SubmitGuessOutcome::ProximityUnavailable => Some(MessageState::ProximityUnavailable),
         };
+        self.message_state = state;
+        self.message = state.map(|state| self.message_text(state));
     }
 
     fn start_new_game(&mut self) {
@@ -247,11 +386,12 @@ where
                 self.game = game;
                 self.input.clear();
                 self.message = None;
+                self.message_state = None;
                 self.selected_suggestion = None;
                 self.hint_count = 0;
                 self.surrendered = false;
             }
-            Err(error) => self.message = Some(format!("Cannot start a new game: {error:?}")),
+            Err(_) => self.set_message(MessageState::StartFailed),
         }
     }
 
@@ -263,19 +403,22 @@ where
             .map(|guess| {
                 let clue = match guess.clue() {
                     GuessClue::DistanceKm(distance) => format!("{distance} km"),
-                    GuessClue::BordersTarget => "Borders target".to_owned(),
-                    GuessClue::Target => "Target".to_owned(),
+                    GuessClue::BordersTarget => self
+                        .language
+                        .text("Borders target", "Limita con el objetivo")
+                        .to_owned(),
+                    GuessClue::Target => self.language.text("Target", "Objetivo").to_owned(),
                 };
                 Line::from(format!("{}  {clue}", self.country_name(guess.country())))
             })
             .collect::<Vec<_>>();
         frame.render_widget(
             Paragraph::new(lines)
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .title(format!(" Attempts ({}) ", self.game.guesses().len())),
-                )
+                .block(Block::default().borders(Borders::ALL).title(format!(
+                    " {} ({}) ",
+                    self.language.text("Attempts", "Intentos"),
+                    self.game.guesses().len()
+                )))
                 .wrap(Wrap { trim: true }),
             area,
         );
@@ -283,16 +426,19 @@ where
 
     fn render_input(&self, frame: &mut Frame, area: Rect) {
         let title = if self.game.status() == GameStatus::Won {
-            " Victory "
+            self.language.text(" Victory ", " Victoria ")
         } else if self.surrendered {
-            " Surrendered "
+            self.language.text(" Surrendered ", " Rendición ")
         } else {
-            " Guess a country "
+            self.language.text(" Guess a country ", " Adivina un país ")
         };
-        let content = if self.game_is_finished() {
+        let content = if self.game_is_finished() && self.input.is_empty() {
             Line::from(format!(
-                "Target: {}   N: new game   Esc: quit",
-                self.country_name(self.game.target())
+                "{}: {}   {}",
+                self.language.text("Target", "Objetivo"),
+                self.country_name(self.game.target()),
+                self.language
+                    .text("N: new game   Esc: quit", "N: nueva partida   Esc: salir")
             ))
         } else {
             let input_width = usize::from(area.width.saturating_sub(2));
@@ -314,10 +460,7 @@ where
                     }
                     let style = (self.selected_suggestion == Some(*index))
                         .then(|| Style::default().add_modifier(Modifier::REVERSED));
-                    spans.push(Span::styled(
-                        suggestion.completion.clone(),
-                        style.unwrap_or_default(),
-                    ));
+                    spans.push(Span::styled(suggestion.clone(), style.unwrap_or_default()));
                 }
                 Line::from(spans)
             }
@@ -337,7 +480,7 @@ where
             .block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .title(" Status ")
+                    .title(self.language.text(" Status ", " Estado "))
                     .title_bottom(
                         Line::from(Span::styled(
                             APPLICATION_VERSION,
@@ -357,15 +500,27 @@ where
             .map(str::to_owned)
             .unwrap_or_else(|| {
                 if self.selected_suggestion.is_some() {
-                    "Enter: complete selection   Tab: next option   Esc: quit".to_owned()
+                    self.language
+                        .text(
+                            "Enter: complete   Tab: next   Esc: quit",
+                            "Enter: completar   Tab: sig.   Esc: salir",
+                        )
+                        .to_owned()
                 } else {
-                    "Enter: submit   Arrows: pan   +/-: zoom when empty   Esc: quit".to_owned()
+                    self.language
+                        .text(
+                            "Enter: submit   /: commands   Esc: quit",
+                            "Enter: enviar   /: comandos   Esc: salir",
+                        )
+                        .to_owned()
                 }
             })
     }
 
     fn country_name(&self, country: CountryId) -> &str {
-        self.catalog.name(country).unwrap_or("Unknown country")
+        self.catalog
+            .name(country)
+            .unwrap_or(self.language.text("Unknown country", "País desconocido"))
     }
 
     fn rendered_guesses_for_map(&self) -> Vec<Guess> {
@@ -377,19 +532,34 @@ where
         guesses
     }
 
-    fn suggestions(&self) -> Vec<crate::domain::ports::CountrySuggestion> {
+    fn suggestions(&self) -> Vec<String> {
+        let query = self.input.trim_start();
+        if query.starts_with('/') {
+            let query = query.to_ascii_lowercase();
+            if query.starts_with("/language ") {
+                return ["/language en", "/language es"]
+                    .into_iter()
+                    .filter(|command| command.starts_with(&query))
+                    .map(str::to_owned)
+                    .collect();
+            }
+            return COMMANDS
+                .iter()
+                .filter(|command| command.starts_with(&query))
+                .map(|command| (*command).to_owned())
+                .collect();
+        }
+
         self.catalog
             .suggestions(&GuessInput::new(&self.input), self.catalog.playable().len())
             .into_iter()
             .filter(|suggestion| !self.game.has_guessed(suggestion.country))
             .take(SUGGESTION_LIMIT)
+            .map(|suggestion| suggestion.completion)
             .collect()
     }
 
-    fn visible_suggestions(
-        &self,
-        width: u16,
-    ) -> Vec<(usize, crate::domain::ports::CountrySuggestion)> {
+    fn visible_suggestions(&self, width: u16) -> Vec<(usize, String)> {
         let mut text_width = 0;
         let mut visible = Vec::new();
         let suggestions = self.suggestions();
@@ -409,12 +579,10 @@ where
             };
             let suggestion = &suggestions[index];
             let separator_width = if visible.is_empty() { 0 } else { 3 };
-            if text_width + separator_width + display_width(&suggestion.completion)
-                > usize::from(width)
-            {
+            if text_width + separator_width + display_width(suggestion) > usize::from(width) {
                 break;
             }
-            text_width += separator_width + display_width(&suggestion.completion);
+            text_width += separator_width + display_width(suggestion);
             visible.push((index, suggestion.clone()));
         }
         visible
@@ -465,10 +633,10 @@ fn status_height(message: &str, width: u16) -> u16 {
     2 + u16::try_from(line_count.min(2)).expect("status has at most two visible lines")
 }
 
-fn suggestions_width(suggestions: &[crate::domain::ports::CountrySuggestion]) -> usize {
+fn suggestions_width(suggestions: &[String]) -> usize {
     suggestions
         .iter()
-        .map(|suggestion| display_width(&suggestion.completion))
+        .map(|suggestion| display_width(suggestion))
         .sum::<usize>()
         + suggestions.len().saturating_sub(1) * 3
 }

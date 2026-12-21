@@ -6,10 +6,18 @@ use crate::{
         CountryId, GuessClue, GuessInput, Proximity,
         ports::{CountryCatalog, CountryProximity, TargetSelector},
     },
-    infrastructure::tui::{EventAction, app::TuiApp, input, map::Map},
+    infrastructure::{
+        language::Language,
+        tui::{EventAction, LocalizedCatalog, app::TuiApp, input, map::Map},
+        world_data::WorldData,
+    },
 };
 
 struct Catalog;
+
+impl LocalizedCatalog for Catalog {
+    fn set_language(&self, _: Language) {}
+}
 
 impl CountryCatalog for Catalog {
     fn playable(&self) -> &[CountryId] {
@@ -45,6 +53,10 @@ impl CountryCatalog for Catalog {
         _: usize,
     ) -> Vec<crate::domain::ports::CountrySuggestion> {
         match input.as_str() {
+            "/" | "/h" => vec![crate::domain::ports::CountrySuggestion {
+                country: CountryId::new(0),
+                completion: "France".to_owned(),
+            }],
             "Sp" => vec![crate::domain::ports::CountrySuggestion {
                 country: CountryId::new(1),
                 completion: "Spain".to_owned(),
@@ -283,13 +295,7 @@ fn suggestions_hide_countries_already_guessed() {
         );
     }
 
-    assert_eq!(
-        app.suggestions()
-            .into_iter()
-            .map(|suggestion| suggestion.completion)
-            .collect::<Vec<_>>(),
-        ["Monaco"]
-    );
+    assert_eq!(app.suggestions(), ["Monaco"]);
 }
 
 #[test]
@@ -337,10 +343,168 @@ fn selected_suggestion_remains_visible_when_the_list_is_truncated() {
     assert_eq!(
         suggestions
             .iter()
-            .map(|(_, suggestion)| suggestion.completion.as_str())
+            .map(|(_, suggestion)| suggestion.as_str())
             .collect::<Vec<_>>(),
         ["Mongolia"]
     );
+}
+
+#[test]
+fn slash_shows_commands_instead_of_country_suggestions() {
+    let mut selector = Selector(CountryId::new(0));
+    let mut app = app(&mut selector);
+    let mut map = Map::load().expect("embedded map is valid");
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("test terminal starts");
+
+    app.handle(
+        EventAction::Input(input::InputAction::Insert('/')),
+        &mut map,
+    );
+    terminal
+        .draw(|frame| app.render(frame, &map))
+        .expect("frame renders");
+
+    assert_eq!(app.suggestions(), ["/hint", "/language", "/surrender"]);
+    assert!(terminal_row(&terminal, 25).contains("/ | Tab: /hint | /language | /surrender"));
+    assert!(!terminal_row(&terminal, 25).contains("France"));
+}
+
+#[test]
+fn command_suggestions_match_the_typed_prefix_only() {
+    let mut selector = Selector(CountryId::new(0));
+    let mut app = app(&mut selector);
+    let mut map = Map::load().expect("embedded map is valid");
+
+    for (query, expected) in [
+        ("/h", vec!["/hint"]),
+        ("/S", vec!["/surrender"]),
+        ("/unknown", vec![]),
+    ] {
+        app.input.clear();
+        for character in query.chars() {
+            app.handle(
+                EventAction::Input(input::InputAction::Insert(character)),
+                &mut map,
+            );
+        }
+        assert_eq!(app.suggestions(), expected);
+    }
+}
+
+#[test]
+fn tab_cycles_commands_and_enter_completes_then_submits_the_selected_one() {
+    let mut selector = Selector(CountryId::new(1));
+    let mut app = app(&mut selector);
+    let mut map = Map::load().expect("embedded map is valid");
+
+    app.handle(
+        EventAction::Input(input::InputAction::Insert('/')),
+        &mut map,
+    );
+    app.handle(EventAction::Input(input::InputAction::Complete), &mut map);
+    app.handle(EventAction::Input(input::InputAction::Complete), &mut map);
+    app.handle(EventAction::Input(input::InputAction::Complete), &mut map);
+    app.handle(EventAction::Input(input::InputAction::Submit), &mut map);
+
+    assert_eq!(app.input, "/surrender");
+    assert!(!app.surrendered);
+    app.handle(EventAction::Input(input::InputAction::Submit), &mut map);
+    assert!(app.surrendered);
+    assert!(app.game.guesses().is_empty());
+}
+
+#[test]
+fn language_command_cycles_and_selects_explicitly_without_changing_the_game() {
+    let mut selector = Selector(CountryId::new(0));
+    let mut app = app(&mut selector);
+    let mut map = Map::load().expect("embedded map is valid");
+    app.input = "/language".to_owned();
+
+    app.handle(EventAction::Input(input::InputAction::Submit), &mut map);
+    assert_eq!(app.language, Language::Es);
+    assert_eq!(app.message.as_deref(), Some("Idioma: Español"));
+    assert!(app.game.guesses().is_empty());
+    app.input = "/language en".to_owned();
+    app.handle(EventAction::Input(input::InputAction::Submit), &mut map);
+    assert_eq!(app.language, Language::En);
+    assert_eq!(app.message.as_deref(), Some("Language: English"));
+
+    app.input = "/language xx".to_owned();
+    app.handle(EventAction::Input(input::InputAction::Submit), &mut map);
+    assert_eq!(app.language, Language::En);
+    assert!(app.message.as_deref().unwrap().contains("/language es"));
+}
+
+#[test]
+fn language_can_change_after_surrender_and_hint_count_is_preserved() {
+    let mut selector = Selector(CountryId::new(1));
+    let mut app = app(&mut selector);
+    let mut map = Map::load().expect("embedded map is valid");
+    app.input = "/hint".to_owned();
+    app.handle(EventAction::Input(input::InputAction::Submit), &mut map);
+    app.input = "/surrender".to_owned();
+    app.handle(EventAction::Input(input::InputAction::Submit), &mut map);
+    app.handle(
+        EventAction::Input(input::InputAction::Insert('/')),
+        &mut map,
+    );
+    for character in "language es".chars() {
+        app.handle(
+            EventAction::Input(input::InputAction::Insert(character)),
+            &mut map,
+        );
+    }
+    app.handle(EventAction::Input(input::InputAction::Submit), &mut map);
+    assert_eq!(app.language, Language::Es);
+    assert_eq!(app.hint_count, 1);
+    assert!(app.surrendered);
+    assert!(app.game.guesses().is_empty());
+}
+
+#[test]
+fn spanish_frame_shows_translated_controls_at_minimum_size() {
+    let mut selector = Selector(CountryId::new(0));
+    let app = TuiApp::new_with_language(&Catalog, &ProximityPort, &mut selector, Language::Es)
+        .expect("game starts");
+    let map = Map::load().expect("map loads");
+    let mut terminal = Terminal::new(TestBackend::new(48, 20)).unwrap();
+    terminal.draw(|frame| app.render(frame, &map)).unwrap();
+    let screen = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(screen.contains("Intentos"));
+    assert!(screen.contains("Adivina un país"));
+    assert!(screen.contains("Esc: salir"));
+    assert!(screen.contains("OpenStreetMap contributors"));
+}
+
+#[test]
+fn real_catalog_switch_updates_history_and_accepts_only_active_country_names() {
+    let data = WorldData::decode_embedded().expect("world data loads");
+    let germany = data.resolve(&GuessInput::new("Germany")).unwrap();
+    let mut selector = Selector(germany);
+    let mut app =
+        TuiApp::new_with_language(&data, &data, &mut selector, Language::Es).expect("game starts");
+    let mut map = Map::load().expect("map loads");
+    app.input = "Francia".to_owned();
+    app.handle(EventAction::Input(input::InputAction::Submit), &mut map);
+    assert_eq!(app.game.guesses().len(), 1);
+    assert!(app.message.is_none());
+    assert!(app.suggestions().is_empty());
+
+    app.input = "/language en".to_owned();
+    app.handle(EventAction::Input(input::InputAction::Submit), &mut map);
+    assert_eq!(app.game.guesses().len(), 1);
+    assert_eq!(app.country_name(app.game.guesses()[0].country()), "France");
+    assert_eq!(app.country_name(germany), "Germany");
+    app.input = "Alemania".to_owned();
+    app.handle(EventAction::Input(input::InputAction::Submit), &mut map);
+    assert!(app.message.as_deref().unwrap().contains("Unknown country"));
+    assert_eq!(app.game.guesses().len(), 1);
 }
 
 #[test]
@@ -400,6 +564,26 @@ fn status_uses_two_content_rows_when_its_message_wraps() {
 }
 
 #[test]
+fn status_shows_how_to_discover_commands_at_the_minimum_size() {
+    let mut selector = Selector(CountryId::new(0));
+    let app = app(&mut selector);
+    let map = Map::load().expect("embedded map is valid");
+    let mut terminal = Terminal::new(TestBackend::new(48, 20)).expect("test terminal starts");
+
+    terminal
+        .draw(|frame| app.render(frame, &map))
+        .expect("frame renders");
+
+    let status = format!(
+        "{}{}",
+        terminal_row(&terminal, 17),
+        terminal_row(&terminal, 18)
+    );
+    assert!(status.contains("/: commands"));
+    assert!(status.contains("Esc: quit"));
+}
+
+#[test]
 fn status_explains_that_enter_completes_a_selected_suggestion() {
     let mut selector = Selector(CountryId::new(0));
     let mut app = app(&mut selector);
@@ -421,7 +605,7 @@ fn status_explains_that_enter_completes_a_selected_suggestion() {
         .draw(|frame| app.render(frame, &map))
         .expect("frame renders");
 
-    assert!(terminal_row(&terminal, 28).contains("Enter: complete selection"));
+    assert!(terminal_row(&terminal, 28).contains("Enter: complete"));
 }
 
 #[test]

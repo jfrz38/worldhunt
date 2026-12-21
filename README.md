@@ -21,6 +21,7 @@ WorldHunt is distributed as a Rust crate; prebuilt binaries are not available.
 ```sh
 cargo install worldhunt --locked
 worldhunt
+worldhunt --lang es
 ```
 
 Everything needed to play is included. No network connection or external data files are required.
@@ -31,16 +32,19 @@ There is one hidden country and 196 possible answers. Guess as often as you need
 
 **About the country list:** Country lists are never entirely neutral. WorldHunt uses the 193 UN member states as its starting point and deliberately includes Palestine, Vatican City, and Western Sahara, for a total of 196 playable countries. Kosovo, Taiwan, dependencies, and other non-catalog territories are not playable answers.
 
-Just type a country and press `Enter`. Canonical English names and documented aliases are accepted; matching normalizes case, accents, whitespace, and punctuation but does not make fuzzy guesses. Suggestions appear after two characters if you want a hand with the name. Invalid and repeated guesses do not consume an attempt.
+Just type a country and press `Enter`. Canonical names and documented aliases in the selected language are accepted; matching normalizes case, accents, whitespace, and punctuation but does not make fuzzy guesses. Suggestions appear after two characters if you want a hand with the name. Invalid and repeated guesses do not consume an attempt. English is the default; `--lang es` starts in Spanish, and `/language` changes language without resetting the game. Your choice is not saved between runs.
 
 ### Controls
 
 | Input | Action |
 | --- | --- |
 | Type a country + `Enter` | Make a guess |
-| `Tab` | Highlight the next matching country |
-| `Enter` with a suggestion highlighted | Fill in that country name; press `Enter` again to make the guess |
+| `Tab` | Highlight the next matching country or command |
+| `Enter` with a suggestion highlighted | Fill in the suggestion; press `Enter` again to submit it |
+| `/` | Show available commands; use `Tab` and `Enter` to complete one |
 | `/hint` + Enter | Reveal one target-name letter without an attempt |
+| `/language` + Enter | Switch between English and Spanish during this session |
+| `/language es` or `/language en` + Enter | Select a language directly |
 | `/surrender` + Enter | Reveal the target and end the current game |
 | `+`, arrows | Zoom in and pan the map |
 | `-` with an empty country field, `_`, or mouse wheel | Zoom out |
@@ -64,6 +68,7 @@ WorldHunt defaults to truecolor. Set `WORLDHUNT_COLOR=truecolor`, `WORLDHUNT_COL
 git clone https://github.com/jfrz38/worldhunt.git
 cd worldhunt
 make run
+make run GAME_LANG=es
 make check
 ```
 
@@ -78,4 +83,4 @@ WorldHunt code is licensed under [MIT](LICENSE). Geographic source data and embe
 ## Limitations
 
 - There are no prebuilt binaries, installers, online accounts, saved games, or daily challenges.
-- Country recognition follows the curated 196-country catalog and its documented aliases; it is not a general place-name search.
+- Country recognition follows the curated 196-country catalog and aliases in the active language; it is not a general place-name search.

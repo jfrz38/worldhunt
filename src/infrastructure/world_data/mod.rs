@@ -11,6 +11,7 @@ use crate::domain::{
     CountryId, GuessInput, Proximity,
     ports::{CountryCatalog, CountryProximity, CountrySuggestion},
 };
+use crate::infrastructure::language::Language;
 
 use self::{catalog::RuntimeCountryCatalog, proximity::ProximityData};
 
@@ -39,6 +40,10 @@ impl WorldData {
 
     pub fn map_data(&self) -> &MapData {
         &self.map_data
+    }
+
+    pub fn set_language(&self, language: Language) {
+        self.catalog.set_language(language);
     }
 }
 

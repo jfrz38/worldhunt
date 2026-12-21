@@ -1,6 +1,6 @@
 [package]
 name = "worldhunt"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A hot-and-cold geography guessing game for the terminal"
@@ -28,6 +28,7 @@ include = [
     "/assets/country-map-v1/1_1_1.pbf.gz",
     "/assets/country-map-v1/anchors-v1.bin",
     "/data/countries.toml",
+    "/data/countries.es.toml",
     "/data/source/world-boundaries.metadata.toml",
     "/data/source/world-details.metadata.toml",
     "/data/source/openstreetmap/0_0_0.metadata.toml",
