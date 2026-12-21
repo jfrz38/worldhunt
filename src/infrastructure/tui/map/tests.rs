@@ -206,7 +206,10 @@ fn centering_uses_an_anchor_without_changing_zoom() {
 
 #[test]
 fn status_includes_openstreetmap_attribution() {
-    assert!(status_line(INITIAL_ZOOM).contains("OpenStreetMap contributors"));
+    assert!(
+        status_line(INITIAL_ZOOM, crate::infrastructure::language::Language::En)
+            .contains("OpenStreetMap contributors")
+    );
 }
 
 #[test]
