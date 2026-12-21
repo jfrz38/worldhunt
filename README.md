@@ -72,7 +72,7 @@ make run GAME_LANG=es
 make check
 ```
 
-Run `make help` for the available commands. `make release-check` validates the exact crate contents and performs a crates.io dry run; it is also the release workflow's package gate.
+Run `make help` for the available commands. `make release-check` performs a crates.io publishing dry run with local changes; `make release-check-clean` requires a clean release candidate and is the release workflow's package gate. The files included in the crate are specified in `Cargo.toml`.
 
 Contributor and maintainer documentation: [architecture](docs/architecture.md), [world data](docs/world-data.md), and [releasing](docs/releasing.md). Contributions and bug reports are welcome through [GitHub issues](https://github.com/jfrz38/worldhunt/issues). Please include terminal, operating-system, and color-mode details for visual or input problems.
 
