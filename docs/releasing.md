@@ -40,32 +40,6 @@ Never move, delete, or reuse a release tag. If the release workflow is retried,
 it accepts an existing tag only when that tag resolves to the current `main`
 commit.
 
-### Recovering a validated release without a tag
-
-If a push to `main` fails validation before creating its tag, a later fix that
-keeps the same package version will not trigger automatic tagging: the release
-workflow only tags when the version changes relative to the preceding commit.
-Do not rerun the failed commit or force-push `main` to make the version appear
-changed.
-
-After merging the fix, wait for the **Release** workflow on the corrected
-`main` commit to pass, including `make release-check-clean`. Confirm that the
-intended version is not already published on crates.io and that neither its
-tag nor its GitHub Release exists. Then, from a clean checkout of that exact
-`main` commit, a maintainer may create the missing tag and GitHub Release
-manually:
-
-```sh
-git tag v0.2.0
-git push origin v0.2.0
-gh release create v0.2.0 --title "WorldHunt v0.2.0" --generate-notes
-```
-
-Replace `v0.2.0` with the validated package version when applying this
-procedure to another release. Before pushing the tag, verify that it points
-to the validated commit; never move or recreate an existing tag. Publishing
-to crates.io remains a separate, protected manual workflow.
-
 ## Initial 0.1.0 Publication
 
 The first publication precedes Trusted Publishing because crates.io must first
